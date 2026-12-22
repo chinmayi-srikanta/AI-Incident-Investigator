@@ -2,8 +2,13 @@ services:
   app:
     build: .
     env_file: .env
+    environment:
+      PROMETHEUS_URL: http://prometheus:9090
+      LOG_DIR: /shared
     ports:
       - "8000:8000"
+    volumes:
+      - shared:/shared:ro
     depends_on:
       - postgres
   postgres:
