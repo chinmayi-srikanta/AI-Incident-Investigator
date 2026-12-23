@@ -21,6 +21,7 @@ def parse_draft(alert: str, text: str) -> Report:
                     for claim in cause["claims"]:
                         if isinstance(claim, dict):
                             claim["status"] = None
+                            claim.pop("rejection_reason", None)
         return Report(alert=alert, status=InvestigationStatus.COMPLETED, causes=draft["causes"])
     except (ValueError, TypeError) as exc:
         raise ValueError("invalid draft") from exc

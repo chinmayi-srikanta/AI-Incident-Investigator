@@ -1,0 +1,4 @@
+{"investigator": "agent", "status": "completed", "failure_reason": null, "categories": ["slow_query"], "top_correct": true, "any_correct": true, "claims": 2, "rejected": 0, "tool_calls": 7, "scenario": "slow_query", "run": 1}
+{"investigator": "baseline", "status": "completed", "failure_reason": null, "categories": [], "top_correct": false, "any_correct": false, "claims": 0, "rejected": 0, "tool_calls": 1, "scenario": "slow_query", "run": 1}
+{"investigator": "agent", "status": "completed", "failure_reason": null, "categories": ["other"], "top_correct": false, "any_correct": false, "claims": 1, "rejected": 0, "tool_calls": 8, "scenario": "healthy", "run": 1}
+{"investigator": "baseline", "status": "completed", "failure_reason": null, "categories": [], "top_correct": true, "any_correct": true, "claims": 0, "rejected": 0, "tool_calls": 1, "scenario": "healthy", "run": 1}

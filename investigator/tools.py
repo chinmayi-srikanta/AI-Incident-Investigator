@@ -34,6 +34,9 @@ METRIC_NAMES = (
 QUERY_METRICS_DESCRIPTION = (
     "Run a PromQL range query over at most 1 hour. Times are ISO 8601 with a timezone. "
     "Available metrics: " + ", ".join(METRIC_NAMES) + "."
+    " Labels: http_requests_total has path and status; the duration histogram has path "
+    "(buckets also le); app_version_info has version. path values look like /checkout "
+    "and /orders. There is no handler label."
 )
 SEARCH_LOGS_DESCRIPTION = (
     "Search the orders service log by time window (ISO 8601 with a timezone), "

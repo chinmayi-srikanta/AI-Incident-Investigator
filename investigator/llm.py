@@ -19,7 +19,7 @@ def generate(system: str, contents: list, tools: list, allow_tools: bool) -> dic
     body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents}
     if tools:
         body["tools"] = [{"functionDeclarations": tools}]
-    body["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO" if allow_tools else "NONE"}}
+        body["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO" if allow_tools else "NONE"}}
 
     for attempt in range(3):
         try:

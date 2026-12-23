@@ -21,6 +21,13 @@ class InvestigationStatus(str, Enum):
     FAILED = "failed"
 
 
+class Category(str, Enum):
+    BAD_DEPLOY = "bad_deploy"
+    SLOW_QUERY = "slow_query"
+    CONNECTION_POOL_EXHAUSTION = "connection_pool_exhaustion"
+    OTHER = "other"
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -29,11 +36,13 @@ class Claim(_Strict):
     text: str = Field(min_length=1)
     evidence_ids: list[str] = Field(default_factory=list)
     status: ClaimStatus | None = None  # None until the verifier has checked it
+    rejection_reason: str | None = None  # set by the verifier only
 
 
 class Cause(_Strict):
     rank: int = Field(ge=1)
     title: str = Field(min_length=1)
+    category: Category = Category.OTHER
     claims: list[Claim] = Field(min_length=1)
 
 
@@ -66,9 +75,12 @@ def to_markdown(report: Report) -> str:
     if not report.causes:
         lines += ["", "No causes listed."]
     for cause in report.causes:
-        lines += ["", f"## {cause.rank}. {_one_line(cause.title)}", ""]
+        lines += ["", f"## {cause.rank}. {_one_line(cause.title)}", "",
+                  f"Category: {cause.category.value}", ""]
         for claim in cause.claims:
             evidence = ", ".join(claim.evidence_ids) or "no evidence cited"
             status = claim.status.value if claim.status else "not verified"
+            if claim.rejection_reason:
+                status += f": {claim.rejection_reason}"
             lines.append(f"- {_one_line(claim.text)} (evidence: {evidence}; {status})")
     return "\n".join(lines) + "\n"
