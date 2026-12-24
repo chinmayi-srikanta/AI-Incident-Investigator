@@ -72,7 +72,7 @@ def test_scenario_injects_and_always_clears(monkeypatch):
     with pytest.raises(RuntimeError):
         run_eval.run_scenario("bad_deploy")
     assert ("bad_deploy", True) in switched
-    assert switched[-3:] == [(name, False) for name in run_eval.FAULTS]
+    assert switched[-len(run_eval.FAULTS):] == [(name, False) for name in run_eval.FAULTS]
 
 
 def test_summary_table():

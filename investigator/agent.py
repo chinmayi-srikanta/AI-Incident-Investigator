@@ -7,13 +7,14 @@ from datetime import datetime, timedelta, timezone
 from . import llm
 from .parsing import parse_draft
 from .report import InvestigationStatus, Report
-from .tools import QUERY_METRICS_DESCRIPTION, SEARCH_LOGS_DESCRIPTION, InvestigationTools
+from .tools import (QUERY_METRICS_DESCRIPTION, RECENT_DEPLOYS_DESCRIPTION, SEARCH_LOGS_DESCRIPTION,
+                    SERVICE_DEPS_DESCRIPTION, InvestigationTools)
 
 MAX_TOOL_CALLS = 8
 
 ANSWER_FORMAT = """When you finish, reply with JSON only, in exactly this shape:
 {"causes": [{"rank": 1, "category": "other", "title": "...", "claims": [{"text": "...", "evidence_ids": ["E1"]}]}]}
-category is one of: bad_deploy, slow_query, connection_pool_exhaustion, other.
+category is one of: bad_deploy, slow_query, connection_pool_exhaustion, dependency_timeout, other.
 List only things that actually caused the alert. Leave out ideas you ruled out; do not pad the list.
 Rank causes 1, 2, 3 from most to least likely. If nothing is wrong, reply {"causes": []}."""
 
@@ -58,6 +59,19 @@ TOOL_DECLARATIONS = [
             "required": ["start", "end"],
         },
     },
+    {
+        "name": "recent_deploys",
+        "description": RECENT_DEPLOYS_DESCRIPTION,
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "start": _string("ISO 8601 start time with timezone"),
+                "end": _string("ISO 8601 end time with timezone"),
+            },
+            "required": ["start", "end"],
+        },
+    },
+    {"name": "service_deps", "description": SERVICE_DEPS_DESCRIPTION},
 ]
 
 
@@ -68,7 +82,8 @@ class Investigation:
 
 
 def _run_tool(tools: InvestigationTools, name: str, args: dict) -> dict:
-    functions = {"query_metrics": tools.query_metrics, "search_logs": tools.search_logs}
+    functions = {"query_metrics": tools.query_metrics, "search_logs": tools.search_logs,
+                 "recent_deploys": tools.recent_deploys, "service_deps": tools.service_deps}
     if name not in functions:
         return {"error": f"unknown tool: {name}"}
     try:

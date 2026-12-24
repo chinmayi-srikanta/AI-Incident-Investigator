@@ -6,12 +6,13 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from prometheus_client import CONTENT_TYPE_LATEST
 from starlette.responses import Response
 
-from . import db, faults, metrics
+from . import db, faults, metrics, payments_client
 from .logging_setup import get_logger, request_id_var
 
 logger = logging.getLogger("orders")
@@ -104,6 +105,17 @@ def checkout(payload: Checkout):
         error = "psycopg.errors.UndefinedColumn: column 'inventory_reserved' does not exist"
         logger.error("checkout failed after deployment", extra={"error": error})
         raise HTTPException(status_code=500, detail="checkout failed")
+    # Paid before taking a database connection, so a slow call does not hold one.
+    delay = max(0.0, float(os.getenv("PAYMENTS_DELAY_SECONDS", "5"))) if faults.is_active("dependency_timeout") else 0.0
+    try:
+        payments_client.charge(delay)
+    except httpx.TimeoutException as exc:
+        error = f"payments did not respond within {payments_client.TIMEOUT_SECONDS:g} seconds"
+        logger.error("payment service call timed out", extra={"error": error})
+        raise HTTPException(status_code=504, detail="payment timed out") from exc
+    except httpx.HTTPError as exc:
+        logger.error("payment service call failed", extra={"error": type(exc).__name__})
+        raise HTTPException(status_code=502, detail="payment failed") from exc
     try:
         with db.connection() as conn:
             row = conn.execute("INSERT INTO orders (item, quantity) VALUES (%s, %s) RETURNING id, item, quantity, created_at",

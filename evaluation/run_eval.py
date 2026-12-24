@@ -26,7 +26,7 @@ from investigator.verifier import verify
 from .baseline import run_baseline
 
 TARGET_URL = os.getenv("TARGET_URL", "http://target:8001")
-FAULTS = ("bad_deploy", "slow_query", "connection_pool_exhaustion")
+FAULTS = ("bad_deploy", "slow_query", "connection_pool_exhaustion", "dependency_timeout")
 SCENARIOS = (*FAULTS, "healthy")
 # The same neutral alert every time, so the wording gives no hint.
 ALERT = "An alert fired for the orders service. Find out whether something is wrong and why."
@@ -83,11 +83,13 @@ def describe_evidence(store) -> str:
         if record.error:
             lines.append(f"error: {record.error}")
         elif record.tool == "query_metrics":
-            for series in record.result["data"]["result"][:10]:
+            for series in record.result["data"]["result"][:40]:
                 values = [float(v) for _, v in series["values"]]
                 finite = [v for v in values if math.isfinite(v)]
                 stats = f"min {min(finite):g}, max {max(finite):g}, last {finite[-1]:g}" if finite else "no numbers"
                 lines.append(f"- {json.dumps(series['metric'])}: {stats}")
+        elif record.tool in ("recent_deploys", "service_deps"):
+            lines.append(json.dumps(record.result))
         elif "summary" in record.result:
             lines.append(json.dumps(record.result["summary"]))
         else:

@@ -14,6 +14,10 @@ from .report import Claim, ClaimStatus, Report
 def _has_data(record: Evidence) -> bool:
     if record.tool == "search_logs":
         return bool(record.result["matches"])
+    if record.tool == "recent_deploys":
+        return bool(record.result["version_at_start"] or record.result["deploys"])
+    if record.tool == "service_deps":
+        return bool(record.result["dependencies"])
     if record.tool == "query_metrics":
         return any(math.isfinite(float(value))
                    for series in record.result["data"]["result"]

@@ -37,6 +37,7 @@ def test_retries_with_requested_delays(monkeypatch):
 def test_network_errors_do_not_expose_key(monkeypatch, error):
     monkeypatch.setattr(llm.config, "GEMINI_API_KEY", "test-secret")
     monkeypatch.setattr(llm.httpx, "post", Mock(side_effect=error))
+    monkeypatch.setattr(llm.time, "sleep", Mock())
     with pytest.raises(llm.LLMError) as exc:
         llm.generate("", [], [], True)
     assert "test-secret" not in str(exc.value)
@@ -51,3 +52,27 @@ def test_invalid_response_and_exhausted_retries(monkeypatch):
     monkeypatch.setattr(llm.httpx, "post", Mock(return_value=response(200)))
     with pytest.raises(llm.LLMError, match="invalid response"):
         llm.generate("", [], [], True)
+
+
+def test_timeout_is_retried_then_succeeds(monkeypatch):
+    post = Mock(side_effect=[httpx.ReadTimeout("slow"), httpx.ConnectError("down"),
+                             response(200, {"candidates": [{"content": {"parts": []}}]})])
+    sleep = Mock()
+    monkeypatch.setattr(llm.config, "GEMINI_API_KEY", "test-secret")
+    monkeypatch.setattr(llm.httpx, "post", post)
+    monkeypatch.setattr(llm.time, "sleep", sleep)
+    assert llm.generate("", [], [], True) == {"parts": []}
+    assert [call.args[0] for call in sleep.call_args_list] == [5, 20]
+
+
+@pytest.mark.parametrize("reply,expected", [
+    (response(400, {"error": {"message": "bad key test-secret"}}), "HTTP 400: bad key ***"),
+    (response(200, {"candidates": [{"finishReason": "MAX_TOKENS"}]}), "finishReason=MAX_TOKENS"),
+    (response(200, {"promptFeedback": {"blockReason": "SAFETY"}}), "blockReason=SAFETY"),
+])
+def test_failures_say_why(monkeypatch, reply, expected):
+    monkeypatch.setattr(llm.config, "GEMINI_API_KEY", "test-secret")
+    monkeypatch.setattr(llm.httpx, "post", Mock(return_value=reply))
+    with pytest.raises(llm.LLMError) as exc:
+        llm.generate("", [], [], True)
+    assert expected in str(exc.value) and "test-secret" not in str(exc.value)

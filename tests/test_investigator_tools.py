@@ -83,7 +83,7 @@ def test_timeout_and_prometheus_errors_are_recorded():
 
     assert "ReadTimeout" in prometheus(handler=timeout).query_metrics("x", START, NOW)["error"]
     tools = prometheus(handler=bad_query)
-    assert "parse error" in tools.query_metrics("x{", START, NOW)["error"]
+    assert "parse error" in tools.query_metrics("up{", START, NOW)["error"]
     assert tools.store.get("E1").result["error"] == "parse error"
 
 
@@ -135,3 +135,58 @@ def test_queries_are_cut_to_the_window(tmp_path):
     assert tools.store.get("E1").input["used_start"] == tools.window[0].isoformat()
     outside = tools.search_logs(START, NOW - timedelta(minutes=5))
     assert "outside the investigation window" in outside["error"]
+
+
+def counter_increase(values):
+    series = [{"metric": {"status": "503"}, "values": values}]
+    tools = prometheus(series=series)
+    result = tools.query_metrics('http_requests_total{path="/orders"}', START, NOW)
+    return tools, result
+
+
+def test_flat_counter_has_no_increase():
+    begin = START.timestamp()
+    tools, result = counter_increase([[begin - 5, "76"], [begin, "76"], [begin + 5, "76"]])
+    series = result["series"][0]
+    assert series["max"] == 0 and series["samples"] == 2
+    assert result["value_is"].startswith("increase")
+    assert [v for _, v in tools.store.get("E1").result["data"]["result"][0]["values"]] == ["0", "0.0"]
+
+
+def test_counter_increase_new_series_and_restart():
+    begin = START.timestamp()
+    assert counter_increase([[begin, "10"], [begin + 5, "13"]])[1]["series"][0]["last"] == 3
+    assert counter_increase([[begin + 20, "4"], [begin + 25, "6"]])[1]["series"][0]["last"] == 6
+    assert counter_increase([[begin, "10"], [begin + 5, "2"]])[1]["series"][0]["last"] == 2
+    # a gap at the window start does not turn the old total into new errors
+    assert counter_increase([[begin - 60, "76"], [begin + 10, "76"]])[1]["series"][0]["last"] == 0
+    assert counter_increase([[begin - 60, "76"]])[1]["series"] == []
+
+
+@pytest.mark.parametrize("promql", [
+    "up offset 1h", "up OFFSET 5m", "up @ 100", "rate(http_requests_total[5m])",
+    "rate(http_requests_total[1m1s])", "max_over_time(up[1m:5s])", 'up # "\n offset 1h #"',
+    "sum(http_requests_total)", "http_requests_total > 0", "delta(http_requests_total[1m])",
+    '{__name__="http_requests_total"}', '{"http_requests_total"}',
+])
+def test_refused_queries_never_reach_prometheus(promql):
+    def fail(request):
+        raise AssertionError("query was sent")
+    tools = prometheus(handler=fail)
+    error = tools.query_metrics(promql, START, NOW)["error"]
+    assert error.startswith("ValueError") and tools.store.get("E1").error == error
+
+
+@pytest.mark.parametrize("promql", [
+    "up", "rate(http_requests_total[1m])", "sum by (status) (increase(http_requests_total{path=\"/orders\"}[60s]))",
+    'app_version_info{version="offset @ [5m]"}',
+    "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[1m])))",
+])
+def test_allowed_queries_are_sent_unchanged(promql):
+    seen = []
+    def respond(request):
+        seen.append(request.url.params)
+        return httpx.Response(200, json={"status": "success", "data": {"result": []}})
+    result = prometheus(handler=respond).query_metrics(promql, START, NOW)
+    assert "error" not in result and "value_is" not in result
+    assert seen[0]["query"] == promql and float(seen[0]["start"]) == START.timestamp()

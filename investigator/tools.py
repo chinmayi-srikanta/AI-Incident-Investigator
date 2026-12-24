@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -16,8 +17,21 @@ MAX_RANGE = timedelta(hours=1)
 STEP_SECONDS = 5  # same as the scrape interval in prometheus.yml
 MAX_POINTS = 20
 MAX_SERIES = 10
+# Histograms need every bucket: more series, but fewer points each.
+MAX_BUCKET_SERIES = 40
+BUCKET_POINTS = 5
 MAX_LINES = 50
 TIMEOUT_SECONDS = 5.0
+MAX_LOOKBACK_SECONDS = 60  # longest [..] range allowed in a query
+# How far before the window to read a counter's starting value (never shown).
+BASELINE_LOOKBACK = timedelta(minutes=5)
+
+COUNTER_NAMES = (
+    "http_requests_total",
+    "http_request_duration_seconds_bucket",
+    "http_request_duration_seconds_sum",
+    "http_request_duration_seconds_count",
+)
 
 METRIC_NAMES = (
     "http_requests_total",
@@ -37,11 +51,28 @@ QUERY_METRICS_DESCRIPTION = (
     " Labels: http_requests_total has path and status; the duration histogram has path "
     "(buckets also le); app_version_info has version. path values look like /checkout "
     "and /orders. There is no handler label."
+    " Counters (names ending _total, _bucket, _sum, _count): query the plain selector, for"
+    " example http_requests_total{path=\"/orders\"}, to get the increase since the window"
+    " start, or use rate(), increase() or irate(). Ranges may be at most 1m."
+    " offset, @ and subqueries are not allowed."
 )
 SEARCH_LOGS_DESCRIPTION = (
     "Search the orders service log by time window (ISO 8601 with a timezone), "
     "level, text or request ID. Returns the newest 50 matches."
 )
+
+
+SERVICE_DEPENDENCIES = (
+    {"service": "orders", "depends_on": "orders-db", "type": "PostgreSQL database",
+     "used_by": ["GET /orders", "POST /checkout"]},
+    {"service": "orders", "depends_on": "payments", "type": "HTTP service",
+     "used_by": ["POST /checkout"], "timeout_seconds": 2},
+)
+RECENT_DEPLOYS_DESCRIPTION = (
+    "Show the orders version running at the start of a time window and every deploy or "
+    "rollback inside it (ISO 8601 with a timezone)."
+)
+SERVICE_DEPS_DESCRIPTION = "List what the orders service depends on. It does not report their health."
 
 
 def _parse_time(value: datetime | str, name: str) -> datetime:
@@ -67,19 +98,95 @@ def _iso(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
 
 
-def _summarise(series: dict) -> dict:
+# Strings and comments, matched together so a quote inside a comment is not a string.
+_QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|#[^\n]*""")
+_RANGE = re.compile(r"\[([^\[\]]*)\]")
+_DURATION_PART = re.compile(r"(\d+)(ms|s|m|h|d|w|y)")
+_UNIT_SECONDS = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, "y": 31536000}
+_COUNTER = re.compile(r"\b(?:" + "|".join(COUNTER_NAMES) + r")\b")
+
+
+def _check_promql(promql: str) -> bool:
+    """Refuse queries that reach outside the window or show running totals.
+
+    Returns True for a plain counter selector, whose values must become increases.
+    """
+    code = _QUOTED.sub(lambda m: " " if m.group().startswith("#") else '""', promql)
+    if "@" in code or re.search(r"\boffset\b", code, re.IGNORECASE):
+        raise ValueError("offset and @ are not allowed")
+
+    for content in _RANGE.findall(code):
+        content = content.strip()
+        if not re.fullmatch(f"(?:{_DURATION_PART.pattern})+", content):
+            raise ValueError("ranges must be a simple duration such as [1m]; subqueries are not allowed")
+        seconds = sum(int(n) * _UNIT_SECONDS[unit] for n, unit in _DURATION_PART.findall(content))
+        if seconds > MAX_LOOKBACK_SECONDS:
+            raise ValueError("ranges longer than 1m are not allowed")
+    if code.count("[") != len(_RANGE.findall(code)):
+        raise ValueError("ranges must be a simple duration such as [1m]")
+
+    # A selector without a known name, like {__name__="..."}, could hide a counter.
+    for brace in re.finditer(r"\{", code):
+        name = re.search(r"([A-Za-z_:][A-Za-z0-9_:]*)\s*$", code[:brace.start()])
+        if not name or name.group(1) not in METRIC_NAMES:
+            raise ValueError("put one of the available metric names before {")
+
+    if re.fullmatch(rf"\s*(?:{_COUNTER.pattern})\s*(?:\{{[^{{}}]*\}})?\s*", code):
+        return True
+    for match in _COUNTER.finditer(code):
+        wrapped = (re.search(r"\b(?:rate|increase|irate)\s*\(\s*$", code[:match.start()])
+                   and re.match(r"\s*(?:\{[^{}]*\})?\s*\[", code[match.end():]))
+        if not wrapped:
+            raise ValueError(
+                f"{match.group()} is a counter: query the plain selector for its increase, "
+                "or use rate(), increase() or irate() with [1m]")
+    return False
+
+
+def _to_increase(series: list, begin: float) -> list:
+    """Turn counter totals into the increase since the window start.
+
+    Samples up to the window start only give the starting value. A series with no
+    earlier sample is new, so it counts from zero. A drop means a restart.
+    """
+    converted = []
+    for item in series:
+        previous, total, values = 0.0, 0.0, []
+        for ts, raw in item["values"]:
+            value = float(raw)
+            if not math.isfinite(value):
+                continue
+            if ts <= begin + 0.5:
+                previous = value
+                if ts >= begin - 0.5:
+                    values.append([ts, "0"])
+                continue
+            total += value - previous if value >= previous else value
+            previous = value
+            values.append([ts, str(round(total, 6))])
+        if values:
+            converted.append({**item, "values": values})
+    return converted
+
+
+def _bucket_order(item: dict) -> tuple:
+    labels = item["metric"]
+    return sorted((k, v) for k, v in labels.items() if k != "le"), float(labels["le"])
+
+
+def _summarise(series: dict, max_points: int = MAX_POINTS) -> dict:
     samples = []
     for ts, raw in series["values"]:
         value = float(raw)
         samples.append((ts, value if math.isfinite(value) else None))
     finite = [value for _, value in samples if value is not None]
 
-    if len(samples) <= MAX_POINTS:
+    if len(samples) <= max_points:
         points = samples
     else:
         # Evenly spaced, always keeping the first and last sample.
-        step = (len(samples) - 1) / (MAX_POINTS - 1)
-        points = [samples[round(i * step)] for i in range(MAX_POINTS)]
+        step = (len(samples) - 1) / (max_points - 1)
+        points = [samples[round(i * step)] for i in range(max_points)]
 
     return {
         "labels": series["metric"],
@@ -102,6 +209,7 @@ class InvestigationTools:
         self.store = store if store is not None else EvidenceStore()
         self.prometheus_url = (prometheus_url or config.PROMETHEUS_URL).rstrip("/")
         self.log_path = Path(log_dir or config.LOG_DIR) / "service.log"
+        self.deploys_path = self.log_path.with_name("deploys.jsonl")
         self._transport = transport
         self.window: tuple[datetime, datetime] | None = None  # queries cannot leave it
 
@@ -126,9 +234,11 @@ class InvestigationTools:
             begin, finish = self._limit(*_parse_window(start, end), input)
             if finish - begin > MAX_RANGE:
                 raise ValueError("time range is longer than 1 hour")
+            counter = _check_promql(promql)
+            fetch_from = begin - BASELINE_LOOKBACK if counter else begin
             with httpx.Client(timeout=TIMEOUT_SECONDS, transport=self._transport) as client:
                 response = client.get(f"{self.prometheus_url}/api/v1/query_range", params={
-                    "query": promql, "start": begin.timestamp(), "end": finish.timestamp(),
+                    "query": promql, "start": fetch_from.timestamp(), "end": finish.timestamp(),
                     "step": STEP_SECONDS,
                 })
             try:
@@ -139,14 +249,23 @@ class InvestigationTools:
             if response.status_code != 200 or raw.get("status") != "success":
                 raise ValueError(f"Prometheus error: {raw.get('error', response.status_code)}")
             series = raw["data"]["result"]
-            summary = [_summarise(item) for item in series[:MAX_SERIES]]
+            if counter:
+                # Save what the model sees, so reports never show the running totals.
+                series = raw["data"]["result"] = _to_increase(series, begin.timestamp())
+                input["value_is"] = "increase since the window start"
+            limit, points = MAX_SERIES, MAX_POINTS
+            if series and all("le" in item["metric"] for item in series):
+                limit, points = MAX_BUCKET_SERIES, BUCKET_POINTS
+                series.sort(key=_bucket_order)
+            summary = [_summarise(item, points) for item in series[:limit]]
         except Exception as exc:
             return self._failed("query_metrics", input, f"{type(exc).__name__}: {exc}", raw)
         return {
             "evidence_id": self.store.add("query_metrics", input, raw),
             "series": summary,
             "total_series": len(series),
-            "series_cut": len(series) > MAX_SERIES,
+            "series_cut": len(series) > limit,
+            **({"value_is": input["value_is"]} if counter else {}),
         }
 
     def search_logs(self, start, end, level: str | None = None, text: str | None = None,
@@ -184,3 +303,32 @@ class InvestigationTools:
             "total_matches": len(matches),
             "skipped_lines": skipped,
         }
+
+    def recent_deploys(self, start, end) -> dict:
+        input = {"start": _text(start), "end": _text(end)}
+        try:
+            begin, finish = self._limit(*_parse_window(start, end), input)
+            earlier, inside = [], []
+            with self.deploys_path.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        entry = json.loads(line)
+                        ts = _parse_time(entry["ts"], "ts")
+                        record = {key: entry[key] for key in ("ts", "version", "action")}
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                    if ts <= begin:
+                        earlier.append((ts, record["version"]))
+                    elif ts <= finish:
+                        inside.append(record)
+        except FileNotFoundError:
+            return self._failed("recent_deploys", input, "deploy file not found: deploys.jsonl")
+        except Exception as exc:
+            return self._failed("recent_deploys", input, f"{type(exc).__name__}: {exc}")
+        # Only the version is kept from before the window, not what led to it.
+        raw = {"version_at_start": max(earlier)[1] if earlier else None, "deploys": inside[-MAX_LINES:]}
+        return {"evidence_id": self.store.add("recent_deploys", input, raw), **raw}
+
+    def service_deps(self) -> dict:
+        raw = {"dependencies": [dict(item) for item in SERVICE_DEPENDENCIES]}
+        return {"evidence_id": self.store.add("service_deps", {}, raw), **raw}

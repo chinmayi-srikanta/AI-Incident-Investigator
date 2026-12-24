@@ -25,6 +25,7 @@ class Category(str, Enum):
     BAD_DEPLOY = "bad_deploy"
     SLOW_QUERY = "slow_query"
     CONNECTION_POOL_EXHAUSTION = "connection_pool_exhaustion"
+    DEPENDENCY_TIMEOUT = "dependency_timeout"
     OTHER = "other"
 
 

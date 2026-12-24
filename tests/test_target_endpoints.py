@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
 
-from target_service import db, faults
+from target_service import db, faults, payments_client
 from target_service.main import app
 
 
@@ -32,6 +32,7 @@ def test_endpoint_behavior_with_mocked_database(tmp_path, monkeypatch):
         yield conn
 
     monkeypatch.setattr(db, "connection", fake_connection)
+    monkeypatch.setattr(payments_client, "charge", lambda delay=0: None)
     monkeypatch.setattr(db, "initialize", lambda: None)
     monkeypatch.setattr(db, "close", lambda: None)
     monkeypatch.setattr(db, "pool", None)

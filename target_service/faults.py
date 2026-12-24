@@ -7,7 +7,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-FAULT_NAMES = {"bad_deploy", "slow_query", "connection_pool_exhaustion"}
+FAULT_NAMES = {"bad_deploy", "slow_query", "connection_pool_exhaustion", "dependency_timeout"}
 _active = {name: False for name in FAULT_NAMES}
 _version = "v1.0.0"
 _lock = threading.RLock()
