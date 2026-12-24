@@ -125,3 +125,13 @@ def test_first_and_last_seen_are_utc_times():
     assert result[0]["first_seen"] == "1970-01-01T00:00:00+00:00"
     assert result[0]["last_seen"] == "1970-01-01T00:00:05+00:00"
     assert result[1]["first_seen"] is None and result[1]["last_seen"] is None
+
+
+def test_queries_are_cut_to_the_window(tmp_path):
+    tools = write_log(tmp_path, [entry(seconds_ago=500), entry(seconds_ago=60)])
+    tools.window = (NOW - timedelta(minutes=3), NOW)
+    result = tools.search_logs(START, NOW)
+    assert [x["line"] for x in result["lines"]] == [2]
+    assert tools.store.get("E1").input["used_start"] == tools.window[0].isoformat()
+    outside = tools.search_logs(START, NOW - timedelta(minutes=5))
+    assert "outside the investigation window" in outside["error"]

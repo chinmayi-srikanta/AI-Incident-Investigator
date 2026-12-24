@@ -39,7 +39,8 @@ async def log_requests(request, call_next):
     started = time.perf_counter()
     status = 500
     error = None
-    is_metrics = request.url.path == "/metrics"
+    # Scrapes and fault switching are not traffic; logging them would leak test clues.
+    is_internal = request.url.path == "/metrics" or request.url.path.startswith("/admin/")
     try:
         response = await call_next(request)
         status = response.status_code
@@ -54,12 +55,12 @@ async def log_requests(request, call_next):
         candidate = getattr(route, "path", request.url.path)
         allowed_paths = {"/health", "/orders", "/checkout", "/admin/fault", "/admin/faults"}
         metric_path = candidate if candidate in allowed_paths else "other"
-        if not is_metrics:
+        if not is_internal:
             metrics.http_requests_total.labels(path=metric_path, status=str(status)).inc()
             metrics.http_request_duration_seconds.labels(path=metric_path).observe(duration)
-        logger.info("request completed", extra={"path": request.url.path, "status": status,
-                                                "duration_ms": round(duration * 1000, 2),
-                                                "error": error, "request_id": request_id})
+            logger.info("request completed", extra={"path": request.url.path, "status": status,
+                                                    "duration_ms": round(duration * 1000, 2),
+                                                    "error": error, "request_id": request_id})
         request_id_var.reset(token)
 
 

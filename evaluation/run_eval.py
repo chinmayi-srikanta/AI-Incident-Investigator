@@ -31,7 +31,7 @@ SCENARIOS = (*FAULTS, "healthy")
 # The same neutral alert every time, so the wording gives no hint.
 ALERT = "An alert fired for the orders service. Find out whether something is wrong and why."
 WINDOW_MINUTES = 3
-QUIET_SECONDS = 180  # lets the previous fault leave the window
+QUIET_SECONDS = 240  # lets the previous fault leave the window
 FAULT_SECONDS = 45   # shorter than the 60 s auto-clear of pool exhaustion
 
 

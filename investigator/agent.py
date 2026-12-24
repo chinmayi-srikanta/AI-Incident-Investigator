@@ -87,6 +87,7 @@ def investigate(alert: str, tools: InvestigationTools, minutes: int = 15, *,
     generate = generate or llm.generate
     end = now or datetime.now(timezone.utc)
     start = end - timedelta(minutes=minutes)
+    tools.window = (start, end)
     contents = [{"role": "user", "parts": [{"text": (
         f"Alert: {alert}\nCurrent UTC time: {end.isoformat()}\n"
         f"Time window to investigate: {start.isoformat()} to {end.isoformat()}"

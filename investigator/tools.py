@@ -103,15 +103,27 @@ class InvestigationTools:
         self.prometheus_url = (prometheus_url or config.PROMETHEUS_URL).rstrip("/")
         self.log_path = Path(log_dir or config.LOG_DIR) / "service.log"
         self._transport = transport
+        self.window: tuple[datetime, datetime] | None = None  # queries cannot leave it
 
     def _failed(self, tool: str, input: dict, error: str, raw=None) -> dict:
         return {"evidence_id": self.store.add(tool, input, raw, error), "error": error}
+
+    def _limit(self, begin: datetime, finish: datetime, input: dict) -> tuple[datetime, datetime]:
+        """Cut a requested range down to the investigation window."""
+        if self.window is None:
+            return begin, finish
+        low, high = max(begin, self.window[0]), min(finish, self.window[1])
+        if high <= low:
+            raise ValueError("time range is outside the investigation window")
+        if (low, high) != (begin, finish):
+            input.update(used_start=low.isoformat(), used_end=high.isoformat())
+        return low, high
 
     def query_metrics(self, promql: str, start, end) -> dict:
         input = {"promql": promql, "start": _text(start), "end": _text(end)}
         raw = None
         try:
-            begin, finish = _parse_window(start, end)
+            begin, finish = self._limit(*_parse_window(start, end), input)
             if finish - begin > MAX_RANGE:
                 raise ValueError("time range is longer than 1 hour")
             with httpx.Client(timeout=TIMEOUT_SECONDS, transport=self._transport) as client:
@@ -142,7 +154,7 @@ class InvestigationTools:
         input = {"start": _text(start), "end": _text(end), "level": level, "text": text,
                  "request_id": request_id}
         try:
-            begin, finish = _parse_window(start, end)
+            begin, finish = self._limit(*_parse_window(start, end), input)
             matches, skipped = [], 0
             with self.log_path.open(encoding="utf-8", errors="replace") as stream:
                 for number, line in enumerate(stream, start=1):

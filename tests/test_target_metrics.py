@@ -42,3 +42,15 @@ def test_metrics_http_counter_and_version_without_database(tmp_path, monkeypatch
         assert sum(value._value.get() for (name, _), value in metrics.http_requests_total._metrics.items()) == metric_count
 
     faults.reset_state()
+
+
+def test_admin_calls_are_not_logged(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "initialize", lambda: None)
+    monkeypatch.setattr(db, "close", lambda: None)
+    logged = []
+    monkeypatch.setattr("target_service.main.logger.info", lambda *a, **k: logged.append(k["extra"]["path"]))
+    with TestClient(app) as client:
+        client.get("/admin/faults")
+        client.get("/health")
+    assert logged == ["/health"]
