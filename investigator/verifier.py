@@ -14,6 +14,8 @@ from .report import Claim, ClaimStatus, Report
 def _has_data(record: Evidence) -> bool:
     if record.tool == "search_logs":
         return bool(record.result["matches"])
+    if record.tool == "latency_summary":
+        return bool(record.result["latency_by_path"])
     if record.tool == "recent_deploys":
         return bool(record.result["version_at_start"] or record.result["deploys"])
     if record.tool == "service_deps":

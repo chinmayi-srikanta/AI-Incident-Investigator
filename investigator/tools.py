@@ -21,6 +21,7 @@ MAX_SERIES = 10
 MAX_BUCKET_SERIES = 40
 BUCKET_POINTS = 5
 MAX_LINES = 50
+SLOW_REQUEST_MS = 1000
 TIMEOUT_SECONDS = 5.0
 MAX_LOOKBACK_SECONDS = 60  # longest [..] range allowed in a query
 # How far before the window to read a counter's starting value (never shown).
@@ -58,7 +59,9 @@ QUERY_METRICS_DESCRIPTION = (
 )
 SEARCH_LOGS_DESCRIPTION = (
     "Search the orders service log by time window (ISO 8601 with a timezone), "
-    "level, text or request ID. Returns the newest 50 matches."
+    "level, text or request ID. Returns the newest 50 matches. It also returns "
+    "latency_by_path: requests, requests over 1 second and the slowest one for each path, "
+    "over every line in the window whatever the filters. Cite its own evidence_id for those numbers."
 )
 
 
@@ -169,6 +172,17 @@ def _to_increase(series: list, begin: float) -> list:
     return converted
 
 
+def latency_by_path(entries) -> dict:
+    """Count all and slow requests per path, from (path, duration_ms) pairs."""
+    paths: dict = {}
+    for path, duration in entries:
+        item = paths.setdefault(path, {"requests": 0, "over_1s": 0, "max_ms": 0})
+        item["requests"] += 1
+        item["over_1s"] += duration > SLOW_REQUEST_MS
+        item["max_ms"] = max(item["max_ms"], duration)
+    return paths
+
+
 def _bucket_order(item: dict) -> tuple:
     labels = item["metric"]
     return sorted((k, v) for k, v in labels.items() if k != "le"), float(labels["le"])
@@ -212,6 +226,7 @@ class InvestigationTools:
         self.deploys_path = self.log_path.with_name("deploys.jsonl")
         self._transport = transport
         self.window: tuple[datetime, datetime] | None = None  # queries cannot leave it
+        self._latency_ids: dict = {}  # one summary record per time window
 
     def _failed(self, tool: str, input: dict, error: str, raw=None) -> dict:
         return {"evidence_id": self.store.add(tool, input, raw, error), "error": error}
@@ -274,7 +289,7 @@ class InvestigationTools:
                  "request_id": request_id}
         try:
             begin, finish = self._limit(*_parse_window(start, end), input)
-            matches, skipped = [], 0
+            matches, skipped, durations = [], 0, []
             with self.log_path.open(encoding="utf-8", errors="replace") as stream:
                 for number, line in enumerate(stream, start=1):
                     try:
@@ -285,6 +300,9 @@ class InvestigationTools:
                         continue
                     if not begin <= ts <= finish:
                         continue
+                    # Counted before the filters, so an ERROR search still shows slowness.
+                    if isinstance(entry.get("duration_ms"), (int, float)):
+                        durations.append((str(entry.get("path")), entry["duration_ms"]))
                     if level and str(entry.get("level", "")).upper() != level.upper():
                         continue
                     if text and text.lower() not in line.lower():
@@ -297,12 +315,24 @@ class InvestigationTools:
         except Exception as exc:
             return self._failed("search_logs", input, f"{type(exc).__name__}: {exc}")
         raw = {"matches": matches, "skipped_lines": skipped}
-        return {
+        result = {
             "evidence_id": self.store.add("search_logs", input, raw),
             "lines": matches[-MAX_LINES:],
             "total_matches": len(matches),
             "skipped_lines": skipped,
         }
+        if durations:
+            result["latency_by_path"] = self._latency_record(begin, finish, durations)
+        return result
+
+    def _latency_record(self, begin: datetime, finish: datetime, durations: list) -> dict:
+        """Saved apart from the search, so an empty search stays empty evidence."""
+        window = {"start": begin.isoformat(), "end": finish.isoformat()}
+        paths = latency_by_path(durations)
+        key = (begin, finish, json.dumps(paths, sort_keys=True))
+        if key not in self._latency_ids:
+            self._latency_ids[key] = self.store.add("latency_summary", window, {"latency_by_path": paths})
+        return {"evidence_id": self._latency_ids[key], "paths": paths}
 
     def recent_deploys(self, start, end) -> dict:
         input = {"start": _text(start), "end": _text(end)}

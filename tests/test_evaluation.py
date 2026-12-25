@@ -40,7 +40,7 @@ def test_log_summary():
     ])
     assert summary["top_errors"] == {"m: boom": 1}
     assert summary["requests_by_path_and_status"] == {"/orders 200": 1}
-    assert summary["duration_ms_by_path"]["/orders"] == {"avg": 10.0, "max": 10}
+    assert summary["duration_ms_by_path"]["/orders"] == {"avg": 10.0, "max": 10, "requests": 1, "over_1s": 0}
 
 
 def test_baseline_uses_no_tools_and_cites_the_summary(tmp_path):

@@ -4,7 +4,10 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
+from evaluation.run_eval import describe_evidence
+from investigator.report import Report
 from investigator.tools import InvestigationTools
+from investigator.verifier import verify
 
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 START = NOW - timedelta(minutes=10)
@@ -190,3 +193,23 @@ def test_allowed_queries_are_sent_unchanged(promql):
     result = prometheus(handler=respond).query_metrics(promql, START, NOW)
     assert "error" not in result and "value_is" not in result
     assert seen[0]["query"] == promql and float(seen[0]["start"]) == START.timestamp()
+
+
+def test_latency_summary_covers_the_window_whatever_the_filter(tmp_path):
+    tools = write_log(tmp_path, [
+        entry(path="/orders", duration_ms=20), entry(path="/orders", duration_ms=2050),
+        entry(path="/checkout", duration_ms=1000), entry(seconds_ago=3600, path="/orders", duration_ms=9000),
+    ])
+    result = tools.search_logs(START, NOW, level="ERROR")
+    summary = result["latency_by_path"]
+    assert result["total_matches"] == 0
+    assert summary["paths"]["/orders"] == {"requests": 2, "over_1s": 1, "max_ms": 2050}
+    assert summary["paths"]["/checkout"]["over_1s"] == 0
+    assert [result["evidence_id"], summary["evidence_id"]] == ["E1", "E2"]
+    assert tools.search_logs(START, NOW)["latency_by_path"]["evidence_id"] == "E2"
+
+    report = Report(alert="a", status="completed", causes=[{"rank": 1, "title": "t", "claims": [
+        {"text": "errors", "evidence_ids": ["E1"]}, {"text": "slow", "evidence_ids": ["E2"]}]}])
+    claims = verify(report, tools.store).causes[0].claims
+    assert [c.status.value for c in claims] == ["rejected", "supported"]
+    assert "over_1s" in describe_evidence(tools.store)

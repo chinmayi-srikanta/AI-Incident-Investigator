@@ -70,7 +70,7 @@ def score(scenario: str, investigation, store) -> dict:
         "any_correct": anywhere,
         "claims": len(claims),
         "rejected": sum(claim.status.value == "rejected" for claim in claims),
-        "tool_calls": len(store.all()),
+        "tool_calls": sum(r.tool != "latency_summary" for r in store.all()),
         "report": to_markdown(report) + describe_evidence(store),
     }
 
@@ -88,7 +88,7 @@ def describe_evidence(store) -> str:
                 finite = [v for v in values if math.isfinite(v)]
                 stats = f"min {min(finite):g}, max {max(finite):g}, last {finite[-1]:g}" if finite else "no numbers"
                 lines.append(f"- {json.dumps(series['metric'])}: {stats}")
-        elif record.tool in ("recent_deploys", "service_deps"):
+        elif record.tool in ("recent_deploys", "service_deps", "latency_summary"):
             lines.append(json.dumps(record.result))
         elif "summary" in record.result:
             lines.append(json.dumps(record.result["summary"]))

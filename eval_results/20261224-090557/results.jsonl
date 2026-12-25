@@ -1,0 +1,2 @@
+{"investigator": "agent", "status": "completed", "failure_reason": null, "categories": ["dependency_timeout"], "top_correct": true, "any_correct": true, "claims": 1, "rejected": 0, "tool_calls": 6, "scenario": "dependency_timeout", "run": 1}
+{"investigator": "baseline", "status": "completed", "failure_reason": null, "categories": ["dependency_timeout"], "top_correct": true, "any_correct": true, "claims": 1, "rejected": 0, "tool_calls": 1, "scenario": "dependency_timeout", "run": 1}
