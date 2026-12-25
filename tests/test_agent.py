@@ -80,8 +80,21 @@ def test_bad_tool_calls_do_not_crash():
 
 @pytest.mark.parametrize("content", [{"parts": [{"text": "I think it broke"}]}, {}])
 def test_unreadable_answer_fails(content):
-    result = investigate("a", tools(), generate=Fake(content), now=NOW)
+    fake = Fake(content, content)
+    result = investigate("a", tools(), generate=fake, now=NOW)
     assert result.report.status.value == "failed" and result.failure_reason
+    assert len(fake.seen) == 2 and result.bad_answer is not None
+
+
+def test_bad_format_is_corrected_once():
+    wrong = {"role": "model", "parts": [{"text": "I think it broke"}]}
+    fake = Fake(wrong, answer())
+    result = investigate("a", tools(), generate=fake, now=NOW)
+    assert result.failure_reason is None and result.report.causes
+    assert result.bad_answer == "I think it broke"
+    history, allow_tools = fake.seen[1]
+    assert history[-2] == wrong and "required format" in history[-1]["parts"][0]["text"]
+    assert allow_tools is False
 
 
 def test_api_error_fails():

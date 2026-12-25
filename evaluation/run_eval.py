@@ -71,7 +71,9 @@ def score(scenario: str, investigation, store) -> dict:
         "claims": len(claims),
         "rejected": sum(claim.status.value == "rejected" for claim in claims),
         "tool_calls": sum(r.tool != "latency_summary" for r in store.all()),
-        "report": to_markdown(report) + describe_evidence(store),
+        "report": to_markdown(report) + describe_evidence(store) + (
+            f"\n## Badly formatted answer\n\n{investigation.bad_answer}\n"
+            if investigation.bad_answer is not None else ""),
     }
 
 

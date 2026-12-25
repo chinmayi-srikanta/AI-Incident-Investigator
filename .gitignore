@@ -164,3 +164,4 @@ __pycache__/
 
 .pytest_tmp/
 logs/
+reports/

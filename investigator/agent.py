@@ -79,6 +79,40 @@ TOOL_DECLARATIONS = [
 class Investigation:
     report: Report
     failure_reason: str | None = None
+    bad_answer: str | None = None  # a final answer that was not in the required format
+
+
+FIX_FORMAT = "That reply was not in the required format. Send it again, corrected.\n\n" + ANSWER_FORMAT
+
+
+def answer_text(content: dict) -> str:
+    return "".join(p.get("text", "") for p in content.get("parts") or [] if not p.get("thought")).strip()
+
+
+def read_answer(alert: str, content: dict, system: str, contents: list, generate) -> Investigation:
+    """Parse the final answer, giving the model one chance to correct its format."""
+    text = answer_text(content)
+    try:
+        return Investigation(parse_draft(alert, text))
+    except ValueError:
+        pass
+
+    def failed(reason: str) -> Investigation:
+        return Investigation(Report(alert=alert, status=InvestigationStatus.FAILED), reason, text)
+
+    if content.get("parts"):
+        retry = [*contents, content, {"role": "user", "parts": [{"text": FIX_FORMAT}]}]
+    else:  # nothing to show the model, so only add the reminder
+        last = contents[-1]
+        retry = [*contents[:-1], {**last, "parts": [*last["parts"], {"text": FIX_FORMAT}]}]
+    try:
+        second = generate(system, retry, [], False)
+        report = parse_draft(alert, answer_text(second))
+    except llm.LLMError as exc:
+        return failed(str(exc))
+    except ValueError:
+        return failed("the model's final answer was not a valid draft")
+    return Investigation(report, bad_answer=text)
 
 
 def _run_tool(tools: InvestigationTools, name: str, args: dict) -> dict:
@@ -126,11 +160,7 @@ def investigate(alert: str, tools: InvestigationTools, minutes: int = 15, *,
         calls = [part["functionCall"] for part in parts if "functionCall" in part]
 
         if not calls:
-            text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
-            try:
-                return Investigation(parse_draft(alert, text.strip()))
-            except ValueError:
-                return failed("the model's final answer was not a valid draft")
+            return read_answer(alert, content, SYSTEM_PROMPT, contents, generate)
         if not allow_tools:
             return failed("the model kept calling tools after the limit")
 

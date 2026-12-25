@@ -6,8 +6,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 
 from investigator import llm
-from investigator.agent import ANSWER_FORMAT, Investigation
-from investigator.parsing import parse_draft
+from investigator.agent import ANSWER_FORMAT, Investigation, read_answer
 from investigator.report import InvestigationStatus, Report
 from investigator.tools import InvestigationTools, latency_by_path
 
@@ -62,12 +61,9 @@ def run_baseline(alert: str, tools: InvestigationTools, start: datetime, end: da
                     {"matches": matches, "summary": summary})
 
     prompt = f"Alert: {alert}\nLog summary (evidence E1):\n{json.dumps(summary)}"
+    contents = [{"role": "user", "parts": [{"text": prompt}]}]
     try:
-        content = generate(SYSTEM_PROMPT, [{"role": "user", "parts": [{"text": prompt}]}], [], False)
+        content = generate(SYSTEM_PROMPT, contents, [], False)
     except llm.LLMError as exc:
         return failed(str(exc))
-    text = "".join(p.get("text", "") for p in content.get("parts") or [] if not p.get("thought"))
-    try:
-        return Investigation(parse_draft(alert, text.strip()))
-    except ValueError:
-        return failed("the model's final answer was not a valid draft")
+    return read_answer(alert, content, SYSTEM_PROMPT, contents, generate)
